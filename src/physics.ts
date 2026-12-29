@@ -299,7 +299,9 @@ export class World {
           const invSum = a.invM + b.invM + raCn * raCn * a.invI + rbCn * rbCn * b.invI;
           if (invSum <= 0) continue;
           let jn = -vn / invSum;
-          const e = Math.min(a.rest, b.rest);
+          // bouncy materials (pads) dominate: a pad returns the marble to its
+          // drop height plus 25% (e^2 = 1.25), not the marble's own dull rest
+          const e = a.rest > 0.9 || b.rest > 0.9 ? Math.max(a.rest, b.rest) : Math.min(a.rest, b.rest);
           if (vn < -80) jn += (-e * vn) / invSum;
           if (jn < 0) jn = 0;
           const px = c.nx * jn;
@@ -334,16 +336,14 @@ export class World {
       if (b.isStatic || b.kinematic) continue;
       b.vy += this.gravity * h;
       const sp = Math.hypot(b.vx, b.vy);
-      if (sp > 700) {
-        b.vx *= 700 / sp;
-        b.vy *= 700 / sp;
+      if (sp > 1400) {
+        b.vx *= 1400 / sp;
+        b.vy *= 1400 / sp;
       }
       b.x += b.vx * h;
       b.y += b.vy * h;
       b.angle += b.av * h;
       b.av *= 1 - 0.5 * h;
-      b.vx *= 1 - 0.08 * h;
-      b.vy *= 1 - 0.08 * h;
     }
     for (const { a, b, cs } of this.contacts) {
       for (const c of cs) {

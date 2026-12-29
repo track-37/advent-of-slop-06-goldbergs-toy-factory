@@ -38,7 +38,7 @@ export function partSpec(t: PartType): PartSpec {
     case 'stick':
       return { hw: 45, hh: 5, r: 0, m: 1, rest: 0.2, fric: 0.4, isStatic: false };
     case 'pad':
-      return { hw: 40, hh: 6, r: 0, m: 1, rest: 1.05, fric: 0.2, isStatic: true };
+      return { hw: 40, hh: 6, r: 0, m: 1, rest: 1.07, fric: 0.2, isStatic: true };
     case 'bucket':
     case 'magnet':
     case 'pulley':

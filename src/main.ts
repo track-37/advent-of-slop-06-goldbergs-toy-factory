@@ -77,6 +77,7 @@ interface Mech {
   x: number;
   y: number;
   aim: number;
+  speed: number;
   armed: boolean;
   held: Body | null;
   cool: number;
@@ -88,6 +89,8 @@ interface Mech {
   heldId: number;
   released: boolean;
   ledge: Body | null;
+  dip: number;
+  latch: number;
 }
 const mechs = new Map<number, Mech>();
 const cupSensors: Sensor[] = [];
@@ -160,27 +163,29 @@ function placeMech(type: 'magnet' | 'bucket' | 'pulley', x: number, y: number, a
     world.add(base);
     const sensor = world.addSensor('mag' + world.bodies.length, x, y - 14, 16);
     mechs.set(base.id, {
-      type, x, y, aim: angle, armed: true, held: null, cool: 0, bodies: [base], sensor,
-      state: 'idle', t: 0, tilt: 0, heldId: -1, released: false, ledge: null,
+      type, x, y, aim: angle, speed: 540, armed: true, held: null, cool: 0, bodies: [base], sensor,
+      state: 'idle', t: 0, tilt: 0, heldId: -1, released: false, ledge: null, dip: 0, latch: 0,
     });
   } else if (type === 'bucket') {
     const bodies = addBasket(world, 'bucket', x, y, 26, 20);
     const sensor = world.addSensor('bkt' + world.bodies.length, x, y - 8, 18);
     mechs.set(bodies[0]?.id ?? -1, {
-      type, x, y, aim: 0, armed: true, held: null, cool: 0, bodies, sensor,
-      state: 'idle', t: 0, tilt: 0, heldId: -1, released: false, ledge: null,
+      type, x, y, aim: 0, speed: 540, armed: true, held: null, cool: 0, bodies, sensor,
+      state: 'idle', t: 0, tilt: 0, heldId: -1, released: false, ledge: null, dip: 0, latch: 0,
     });
   } else {
+    // wheel at (x,y); basket hangs on the right, ledge + stored ball on the
+    // opposite (left) side so a released ball never falls into the basket
     const wheelY = y;
     const basket = addBasket(world, 'pulley', x, y + 46, 24, 16);
-    const ledge = makeBody({ shape: 'box', kind: 'pulley', x: x - 46, y: y - 6, hw: 14, hh: 4, isStatic: true, fric: 0.5 });
+    const ledge = makeBody({ shape: 'box', kind: 'pulley', x: x - 70, y: y - 6, hw: 14, hh: 4, isStatic: true, fric: 0.5 });
     world.add(ledge);
-    const held = makeBody({ shape: 'circle', kind: 'marble', x: x - 30, y: y - 16, r: 9, m: 1, rest: 0.3, fric: 0.3, kinematic: true });
+    const held = makeBody({ shape: 'circle', kind: 'marble', x: x - 70, y: y - 16, r: 9, m: 1, rest: 0.3, fric: 0.3, kinematic: true });
     world.add(held);
     const sensor = world.addSensor('pul' + world.bodies.length, x, y + 38, 18);
     mechs.set(basket[0]?.id ?? -1, {
-      type, x, y: wheelY, aim: 0, armed: true, held, cool: 0, bodies: [...basket, ledge, held], sensor,
-      state: 'idle', t: 0, tilt: 0, heldId: held.id, released: false, ledge,
+      type, x, y: wheelY, aim: 0, speed: 540, armed: true, held, cool: 0, bodies: [...basket, ledge, held], sensor,
+      state: 'idle', t: 0, tilt: 0, heldId: held.id, released: false, ledge, dip: 0, latch: 0,
     });
   }
 }
@@ -196,7 +201,7 @@ function updateMechs(dt: number): void {
         m.held.vy = 0;
         if (m.cool <= 0) {
           m.held.kinematic = false;
-          const sp = 540;
+          const sp = m.speed;
           m.held.vx = Math.cos(m.aim) * sp;
           m.held.vy = Math.sin(m.aim) * sp;
           m.held = null;
@@ -241,10 +246,14 @@ function updateMechs(dt: number): void {
     } else {
       if (m.state === 'idle' && m.t > 0) {
         m.t += dt;
-        if (m.t > 0.3 && !m.released && m.held !== null) {
+        m.dip = Math.min(1, m.t / 0.4) * 24;
+        m.latch = Math.min(1, m.t / 0.3) * 0.6;
+        if (m.t > 0.15 && !m.released && m.held !== null) {
           m.released = true;
           m.held.kinematic = false;
           m.held.vy = 20;
+          // the ledge was only holding the ball: take it away so the ball falls
+          if (m.ledge !== null) world.bodies = world.bodies.filter((x) => x !== m.ledge);
           audio.clack(1.1);
           m.state = 'done';
         }
@@ -483,15 +492,18 @@ function resetAll(): void {
     m.tilt = 0;
     m.heldId = -1;
     m.released = false;
+    m.dip = 0;
+    m.latch = 0;
   }
   // re-park pulley held balls
   for (const m of mechs.values()) {
     if (m.type === 'pulley' && m.held !== null) {
       m.held.kinematic = true;
-      m.held.x = (m.ledge?.x ?? m.held.x) + 16;
+      m.held.x = (m.ledge?.x ?? m.held.x);
       m.held.y = (m.ledge?.y ?? 0) - 10;
       m.held.vx = 0;
       m.held.vy = 0;
+      if (m.ledge !== null && !world.bodies.includes(m.ledge)) world.bodies.push(m.ledge);
     }
   }
   for (const s of world.sensors) {
@@ -507,18 +519,14 @@ btnReset.addEventListener('click', resetAll);
 btnAgain.addEventListener('click', resetAll);
 
 // --- demo machine ---------------------------------------------------------------
-/** Solve a launch angle for velocity v from (x0,y0) to (x1,y1); lofted root. */
-function launchAngle(x0: number, y0: number, x1: number, y1: number, v = 540): number {
+/** Solve a launch for flight time t from (x0,y0) to (x1,y1): returns angle + speed.
+ *  Choosing t per hop (not speed) makes the demo solvable at any window size. */
+function solveLaunch(x0: number, y0: number, x1: number, y1: number, t: number): { angle: number; speed: number } {
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const b = 900 * dy + v * v;
-  const disc = b * b - 4 * 202500 * (dy * dy + dx * dx);
-  if (disc < 0) return Math.atan2(dy, dx);
-  const u = (b + Math.sqrt(disc)) / 405000;
-  const t = Math.sqrt(Math.max(u, 0.0001));
   const vx = dx / t;
-  const vy = (dy - 450 * u) / t;
-  return Math.atan2(vy, vx);
+  const vy = (dy - 450 * t * t) / t;
+  return { angle: Math.atan2(vy, vx), speed: Math.hypot(vx, vy) };
 }
 
 function gameClear(): void {
@@ -537,10 +545,19 @@ function loadDemo(): void {
   const hops: Array<[number, number, number, number]> = [];
   hops.push([hopper.x, 486, xs[0] ?? 0, mouthY]);
   for (let i = 0; i < 5; i++) hops.push([xs[i] ?? 0, mouthY, xs[i + 1] ?? 0, mouthY]);
-  placeMech('magnet', hopper.x, 500, launchAngle(hops[0]![0], hops[0]![1], hops[0]![2], hops[0]![3]));
+  const first = solveLaunch(hops[0]![0], hops[0]![1], hops[0]![2], hops[0]![3], 0.6);
+  placeMech('magnet', hopper.x, 500, first.angle);
+  const mA = [...mechs.values()].find((m) => m.type === 'magnet');
+  if (mA !== undefined) mA.speed = first.speed;
   for (let i = 0; i < 5; i++) {
     const h = hops[i + 1]!;
-    placeMech('magnet', h[0], mouthY + 14, launchAngle(h[0], h[1], h[2], h[3]));
+    // flight time scales with the gap so presses stay outside the 1.2 s busy
+    // window at any cup spacing, and the arc stays on the board
+    const t = Math.min(1.6, Math.max(0.6, (h[2] - h[0]) / 240));
+    const sol = solveLaunch(h[0], h[1], h[2], h[3], t);
+    placeMech('magnet', h[0], mouthY + 14, sol.angle);
+    const m = [...mechs.values()].find((mm) => mm.type === 'magnet' && mm.x === h[0]);
+    if (m !== undefined) m.speed = sol.speed;
   }
   setMode('run');
 }
@@ -569,6 +586,10 @@ help.innerHTML =
   'Run: the single marble drops from the hopper. It must fall into the six cups ' +
   '<b>in order</b> (1 body → 2 paint → 3 nose → 4 hat → 5 shoes → 6 finished). ' +
   'Each station needs ~1.2 s, so too-quick or out-of-order cups get an honk, not a penalty.<br><br>' +
+  'Parts: bounce pads return the marble to its drop height plus 25%. A tip bucket fills, ' +
+  'tips and dumps to the right. A pulley lift hangs a basket on one side of the wheel and a ' +
+  'stored ball on a ledge opposite: a marble in the basket dips it and drops the ledge ball ' +
+  'clear of the basket. A magnet catches a marble, holds it, then fires it along its arrow.<br><br>' +
   'Stuck? <b>Reset factory</b> restarts the line without touching your board. ' +
   '<b>Load demo machine</b> builds a working six-magnet solution to dissect.';
 btnHelp.addEventListener('click', () => {
@@ -693,6 +714,24 @@ function frame(): void {
         drawMagnet(ctx, m);
       }
     }
+    if (mode === 'build') {
+      ctx.save();
+      ctx.font = '600 10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = 'rgba(247,232,201,0.75)';
+      for (const m of mechs.values()) {
+        const label =
+          m.type === 'magnet'
+            ? 'catches a marble, fires it'
+            : m.type === 'bucket'
+              ? 'fills, tips, dumps'
+              : 'basket dips, ledge ball drops';
+        const ly = m.type === 'pulley' ? m.y + 74 : m.type === 'bucket' ? m.y + 26 : m.y + 16;
+        ctx.fillText(label, m.x, ly);
+      }
+      ctx.restore();
+    }
     factory.draw(ctx, W, factoryTop, H - factoryTop, now, null);
     fx.draw(ctx);
     if (mode === 'build' && selected !== null) {
@@ -745,7 +784,8 @@ function drawPulley(ctx: CanvasRenderingContext2D, m: Mech, now: number): void {
   void now;
   const [basketFloor] = m.bodies;
   const ledge = m.ledge;
-  // wheel + rope
+  const dip = m.dip;
+  // wheel + rope (rope follows the dipped basket and the tilted latch)
   ctx.strokeStyle = '#9a9aa4';
   ctx.lineWidth = 3;
   ctx.beginPath();
@@ -754,12 +794,28 @@ function drawPulley(ctx: CanvasRenderingContext2D, m: Mech, now: number): void {
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(m.x - 9, m.y);
-  ctx.lineTo(ledge?.x ?? m.x - 46, (ledge?.y ?? m.y) - 2);
+  ctx.lineTo(ledge?.x ?? m.x - 70, (ledge?.y ?? m.y) - 2 - m.latch * 6);
   ctx.moveTo(m.x + 9, m.y);
-  ctx.lineTo(basketFloor?.x ?? m.x, (basketFloor?.y ?? m.y) - 14);
+  ctx.lineTo(basketFloor?.x ?? m.x, (basketFloor?.y ?? m.y) - 14 + dip);
   ctx.stroke();
-  if (ledge !== null) drawPart(ctx, ledge);
+  if (ledge !== null) {
+    drawPart(ctx, ledge);
+    // latch arm on the ledge, tilts when the basket pulls the rope
+    ctx.save();
+    ctx.translate(ledge.x + 10, ledge.y - 4);
+    ctx.rotate(m.latch);
+    ctx.strokeStyle = '#c9a24a';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -10);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.save();
+  ctx.translate(0, dip);
   drawBasket(ctx, m.bodies.slice(0, 3), 0);
+  ctx.restore();
   for (const b of m.bodies) {
     if (b.kind === 'marble') drawPart(ctx, b);
   }
