@@ -551,6 +551,31 @@ btnDemo.style.cssText = btnCss;
 btnDemo.addEventListener('click', loadDemo);
 bar.append(btnDemo);
 
+const btnHelp = document.createElement('button');
+btnHelp.textContent = '?';
+btnHelp.style.cssText = btnCss + 'padding:6px 11px;';
+bar.append(btnHelp);
+
+const help = document.createElement('div');
+help.style.cssText =
+  'position:fixed;right:12px;top:64px;width:270px;z-index:6;display:none;' +
+  'background:rgba(62,42,22,0.94);border:2px solid #6e4d20;border-radius:10px;padding:12px 14px;' +
+  'color:#f7e8c9;font:500 12px/1.5 system-ui,sans-serif;';
+help.innerHTML =
+  '<b style="font-size:13px">How the factory works</b><br>' +
+  'Build: pick a part on the left, click the board to place it. Drag to move, ' +
+  'wheel or <b>R</b> to rotate, right-click or <b>Del</b> to remove. ' +
+  'Magnet arrows set the launch direction.<br><br>' +
+  'Run: the single marble drops from the hopper. It must fall into the six cups ' +
+  '<b>in order</b> (1 body → 2 paint → 3 nose → 4 hat → 5 shoes → 6 finished). ' +
+  'Each station needs ~1.2 s, so too-quick or out-of-order cups get an honk, not a penalty.<br><br>' +
+  'Stuck? <b>Reset factory</b> restarts the line without touching your board. ' +
+  '<b>Load demo machine</b> builds a working six-magnet solution to dissect.';
+btnHelp.addEventListener('click', () => {
+  help.style.display = help.style.display === 'none' ? 'block' : 'none';
+});
+app.append(help);
+
 // --- palette ---------------------------------------------------------------------
 const tiles = new Map<PartType, HTMLDivElement>();
 for (const t of PART_ORDER) {
@@ -572,6 +597,7 @@ for (const t of PART_ORDER) {
   tile.title = PART_LABEL[t];
   tile.addEventListener('click', () => {
     selected = selected === t ? null : t;
+    canvas.style.cursor = selected !== null ? 'crosshair' : 'default';
     for (const [k, el] of tiles) {
       el.style.borderColor = k === selected ? '#ffd66e' : 'transparent';
       el.style.background = k === selected ? 'rgba(255,214,110,0.15)' : 'transparent';
