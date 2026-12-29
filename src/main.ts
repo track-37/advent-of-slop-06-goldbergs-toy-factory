@@ -69,6 +69,8 @@ let mouseX = -100;
 let mouseY = -100;
 let hoverId = -1;
 let runMarble: Body | null = null;
+let shakeT = 0;
+const pressLog: Array<{ i: number; t: number; result: string }> = [];
 
 interface Mech {
   type: 'magnet' | 'bucket' | 'pulley';
@@ -113,6 +115,15 @@ function resize(): void {
 }
 const ro = new ResizeObserver(resize);
 ro.observe(canvas);
+let lastClack = 0;
+world.onImpact = (x, y, speed) => {
+  const now = nowSec();
+  if (speed > 380) fx.burst(x, y, Math.min(6, Math.round(speed / 120)), '#e8c39a', speed * 0.25);
+  if (now - lastClack > 0.09) {
+    lastClack = now;
+    audio.clack(0.7 + Math.min(0.6, speed / 900));
+  }
+};
 
 // --- world setup -------------------------------------------------------------
 function addCupSensors(): void {
@@ -164,7 +175,7 @@ function placeMech(type: 'magnet' | 'bucket' | 'pulley', x: number, y: number, a
     const basket = addBasket(world, 'pulley', x, y + 46, 24, 16);
     const ledge = makeBody({ shape: 'box', kind: 'pulley', x: x - 46, y: y - 6, hw: 14, hh: 4, isStatic: true, fric: 0.5 });
     world.add(ledge);
-    const held = makeBody({ shape: 'circle', kind: 'marble', x: x - 46, y: y - 16, r: 9, m: 1, rest: 0.3, fric: 0.3, kinematic: true });
+    const held = makeBody({ shape: 'circle', kind: 'marble', x: x - 30, y: y - 16, r: 9, m: 1, rest: 0.3, fric: 0.3, kinematic: true });
     world.add(held);
     const sensor = world.addSensor('pul' + world.bodies.length, x, y + 38, 18);
     mechs.set(basket[0]?.id ?? -1, {
@@ -190,6 +201,7 @@ function updateMechs(dt: number): void {
           m.held.vy = Math.sin(m.aim) * sp;
           m.held = null;
           audio.pop();
+          shakeT = 0.18;
           fx.burst(m.x, m.y - 14, 8, '#ffd66e', 140);
         }
       }
@@ -201,10 +213,13 @@ function updateMechs(dt: number): void {
           m.t = 0;
           const b = world.bodies.find((bb) => bb.id === m.heldId);
           if (b !== undefined && !b.dead) {
-            b.vx += 260;
-            b.vy -= 190;
+            b.vx += 380;
+            b.vy -= 220;
             audio.clack(0.9);
           }
+          // open the dump side: the right wall leaves the world while tipping
+          const rw = m.bodies[2];
+          if (rw !== undefined) world.bodies = world.bodies.filter((x) => x !== rw);
         }
       } else if (m.state === 'dump') {
         m.t += dt;
@@ -219,6 +234,8 @@ function updateMechs(dt: number): void {
         if (m.tilt <= 0) {
           m.state = 'idle';
           m.heldId = -1;
+          const rw = m.bodies[2];
+          if (rw !== undefined && !world.bodies.includes(rw)) world.bodies.push(rw);
         }
       }
     } else {
@@ -242,6 +259,8 @@ function applyPress(i: number): void {
   const L = factory.layout(W, factoryTop, H - factoryTop);
   const c = factory.cupPos(i, L);
   const result = factory.press(i, now);
+  pressLog.push({ i, t: now, result });
+  if (pressLog.length > 40) pressLog.shift();
   if (result === 'ok') {
     audio.ding();
     fx.burst(c.x, c.y - L.R * 0.4, 10, '#ffd66e', 120);
@@ -269,7 +288,7 @@ function pollWorld(): void {
             if (b !== undefined) {
               m.held = b;
               m.armed = false;
-              m.cool = 0.25;
+              m.cool = 0.9;
               b.kinematic = true;
               b.vx = 0;
               b.vy = 0;
@@ -469,7 +488,7 @@ function resetAll(): void {
   for (const m of mechs.values()) {
     if (m.type === 'pulley' && m.held !== null) {
       m.held.kinematic = true;
-      m.held.x = m.ledge?.x ?? m.held.x;
+      m.held.x = (m.ledge?.x ?? m.held.x) + 16;
       m.held.y = (m.ledge?.y ?? 0) - 10;
       m.held.vx = 0;
       m.held.vy = 0;
@@ -486,6 +505,51 @@ function resetAll(): void {
 btnMode.addEventListener('click', () => setMode(mode === 'build' ? 'run' : 'build'));
 btnReset.addEventListener('click', resetAll);
 btnAgain.addEventListener('click', resetAll);
+
+// --- demo machine ---------------------------------------------------------------
+/** Solve a launch angle for velocity v from (x0,y0) to (x1,y1); lofted root. */
+function launchAngle(x0: number, y0: number, x1: number, y1: number, v = 540): number {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const b = 900 * dy + v * v;
+  const disc = b * b - 4 * 202500 * (dy * dy + dx * dx);
+  if (disc < 0) return Math.atan2(dy, dx);
+  const u = (b + Math.sqrt(disc)) / 405000;
+  const t = Math.sqrt(Math.max(u, 0.0001));
+  const vx = dx / t;
+  const vy = (dy - 450 * u) / t;
+  return Math.atan2(vy, vx);
+}
+
+function gameClear(): void {
+  world.bodies.length = 0;
+  world.joints.length = 0;
+  world.sensors = world.sensors.filter((s) => s.id.startsWith('cup'));
+  mechs.clear();
+  removeRunMarble();
+}
+
+function loadDemo(): void {
+  const L = factory.layout(W, factoryTop, H - factoryTop);
+  const xs = L.xs;
+  const mouthY = L.cupY - L.R * 0.5;
+  gameClear();
+  const hops: Array<[number, number, number, number]> = [];
+  hops.push([hopper.x, 486, xs[0] ?? 0, mouthY]);
+  for (let i = 0; i < 5; i++) hops.push([xs[i] ?? 0, mouthY, xs[i + 1] ?? 0, mouthY]);
+  placeMech('magnet', hopper.x, 500, launchAngle(hops[0]![0], hops[0]![1], hops[0]![2], hops[0]![3]));
+  for (let i = 0; i < 5; i++) {
+    const h = hops[i + 1]!;
+    placeMech('magnet', h[0], mouthY + 14, launchAngle(h[0], h[1], h[2], h[3]));
+  }
+  setMode('run');
+}
+
+const btnDemo = document.createElement('button');
+btnDemo.textContent = 'Load demo machine';
+btnDemo.style.cssText = btnCss;
+btnDemo.addEventListener('click', loadDemo);
+bar.append(btnDemo);
 
 // --- palette ---------------------------------------------------------------------
 const tiles = new Map<PartType, HTMLDivElement>();
@@ -571,10 +635,16 @@ function frame(): void {
       pollWorld();
       updateMechs(dt);
     }
+    factory.tick(now, dt, factory.layout(W, factoryTop, H - factoryTop));
 
     btnAgain.style.display = factory.step >= 6 ? '' : 'none';
 
     ctx.clearRect(0, 0, W, H);
+    ctx.save();
+    if (shakeT > 0) {
+      shakeT -= dt;
+      ctx.translate((Math.random() - 0.5) * 6 * shakeT * 5, (Math.random() - 0.5) * 6 * shakeT * 5);
+    }
     drawBoard(ctx, W, H, factoryTop, now);
     drawHopperFront(ctx);
     // parts + dynamics
@@ -611,6 +681,7 @@ function frame(): void {
       }
       ctx.restore();
     }
+    ctx.restore();
   } catch (err) {
     (window as unknown as { lastFrameError?: string }).lastFrameError =
       err instanceof Error ? (err.stack ?? err.message) : String(err);
@@ -694,9 +765,13 @@ addHopper();
   mode: () => mode,
   setMode,
   place: (t: PartType, x: number, y: number, angle = 0) => placePart(t, x, y, angle),
-  bodies: () => world.bodies.filter((b) => !b.dead).map((b) => ({ id: b.id, kind: b.kind, x: b.x, y: b.y, vx: b.vx, vy: b.vy })),
+  bodies: () => world.bodies.filter((b) => !b.dead).map((b) => ({ id: b.id, kind: b.kind, x: b.x, y: b.y, vx: b.vx, vy: b.vy, angle: b.angle })),
   mechs: () => [...mechs.values()].map((m) => ({ type: m.type, x: m.x, y: m.y, state: m.state, armed: m.armed })),
   select: (t: PartType | null) => {
     selected = t;
   },
+  clear: () => {
+    gameClear();
+  },
+  pressLog: () => pressLog.map((p) => ({ ...p })),
 };

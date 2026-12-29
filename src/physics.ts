@@ -223,6 +223,7 @@ export class World {
   joints: Revolute[] = [];
   sensors: Sensor[] = [];
   gravity = 900;
+  onImpact: ((x: number, y: number, speed: number) => void) | null = null;
   private accum = 0;
   private contacts: Array<{ a: Body; b: Body; cs: Contact[] }> = [];
 
@@ -292,6 +293,7 @@ export class World {
           const rvx = b.vx - b.av * rby - (a.vx - a.av * ray);
           const rvy = b.vy + b.av * rbx - (a.vy + a.av * rax);
           const vn = rvx * c.nx + rvy * c.ny;
+          if (vn < -260 && this.onImpact !== null && it === 0) this.onImpact(c.x, c.y, -vn);
           const raCn = rax * c.ny - ray * c.nx;
           const rbCn = rbx * c.ny - rby * c.nx;
           const invSum = a.invM + b.invM + raCn * raCn * a.invI + rbCn * rbCn * b.invI;
