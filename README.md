@@ -45,8 +45,8 @@ No external data, pictures or sounds are used. Design research behind the look a
 - Model: Qwen 4 (via OpenCode). Agent: OpenCode.
 - Built in five pushed rounds: board + factory line; physics engine + build/run modes;
   mechanisms + juice + demo machine; help/interaction probes; preview + README.
-- Tokens for the session, as of the round-5 push: 834,089 in / 79,162 out / 86,890 reasoning /
-  20,755,827 cache-read.
+- Tokens for the session, as of the round-8 push: 929,893 in / 132,081 out / 207,100 reasoning /
+  63,484,994 cache-read.
 - Verification: headless Chromium probes (`window.factory` / `window.game`) covering press
   order, both error paths, every mechanism, the build loop, resize, and the demo machine
   end-to-end (six in-order presses, finished gnome).
