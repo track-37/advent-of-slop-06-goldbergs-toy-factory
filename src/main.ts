@@ -721,6 +721,7 @@ function frame(): void {
       pollWorld();
       updateMechs(dt);
     }
+    fx.update(dt);
     factory.tick(now, dt, factory.layout(W, factoryTop, H - factoryTop));
 
     btnAgain.style.display = factory.step >= 6 ? '' : 'none';
@@ -889,6 +890,7 @@ addHopper();
   place: (t: PartType, x: number, y: number, angle = 0) => placePart(t, x, y, angle),
   bodies: () => world.bodies.filter((b) => !b.dead).map((b) => ({ id: b.id, kind: b.kind, x: b.x, y: b.y, vx: b.vx, vy: b.vy, angle: b.angle })),
   mechs: () => [...mechs.values()].map((m) => ({ type: m.type, x: m.x, y: m.y, state: m.state, armed: m.armed })),
+  fx: () => fx.sample(),
   select: (t: PartType | null) => {
     selected = t;
   },
