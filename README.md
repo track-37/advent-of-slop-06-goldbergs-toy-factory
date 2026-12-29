@@ -1,32 +1,64 @@
-# My Advent of AI Slop entry
+# Goldberg's Toy Factory
 
-A template for [Advent of AI Slop](https://advent-of-slop.quesma.com): one small web page a day, 1 to 24 December
-2026, built with any AI tool and published on your own GitHub Pages. One copy of this template per day.
+One small web page, made for day 6 of [Advent of AI Slop](https://advent-of-slop.quesma.com):
+*"Santa let his friend Goldberg build a toy factory. Decide how overcomplicated it is, and where
+to draw inspiration from: video games, physical contraptions, or internet memes?"*
 
-1. **Use this template** (the green button above) to make your own copy. Owner: you. Visibility: public. Name: the
-   one shown behind the day's door, such as `advent-of-slop-01-living-fishtank`.
-2. Switch on publishing, as below.
-3. Tell your coding agent what you want to build, and give it the instructions shown next to the day's idea.
+This entry is all three: a **wooden-panel Rube Goldberg board** (top two thirds) above a
+**gnome assembly line** (bottom third). You build the machine out of planks, marbles, dominoes,
+hinged sticks, bounce pads, tip buckets, magnet launchers and pulley lifts; then the single
+marble runs it and must drop into six factory cups **in order** — body placed, bottom painted,
+nose attached, hat placed, shoes attached, finished. Out-of-order or too-quick cups get a
+comedic honk and a puff of steam, never a fail state: every station simply waits.
 
-## Publishing
+- **Build mode**: pick a part on the left rail, click the board to place, drag to move,
+  wheel / `R` to rotate, right-click / `Del` to remove. Magnet arrows aim the launch.
+- **Run mode**: the marble drops from the hopper; cups are sensor triggers.
+- **Reset factory** restarts the line without touching your board. **Load demo machine**
+  builds a working six-magnet solution on solved ballistic arcs, so the puzzle is provably
+  solvable and there is something to dissect.
+- Desktop only, by design.
 
-Every push to `main` publishes the page at `https://<you>.github.io/<repository>/`. GitHub needs it switched on
-once per repository:
+## Tech
 
-- **Settings > Pages > Source: GitHub Actions**
-- or, with the GitHub CLI: `gh api -X POST "repos/{owner}/{repo}/pages" -f build_type=workflow`
+No runtime dependencies and no assets: one canvas, a custom 2D rigid-body engine
+(`src/physics.ts` — circles + oriented boxes, sequential impulses, vertex-containment
+manifolds, revolute joints, kinematic scripting, trigger sensors at 240 Hz substeps),
+procedural wood/paint/brass art, and all-synth WebAudio (clacks, dings, honks, whistle).
+`window.factory` / `window.game` expose state, part placement and a press log for the
+headless probes that verify the physics, the error paths and the demo machine.
 
-If a "Publish" run failed before that, open it in the **Actions** tab and press **Re-run all jobs**.
+## Sources
 
-## More
+No external data, pictures or sounds are used. Design research behind the look and feel:
 
-Step by step, from no GitHub account at all: [how to start](https://advent-of-slop.quesma.com/start/).
+- Rube Goldberg machine (definition, history, competitions): https://en.wikipedia.org/wiki/Rube_Goldberg_machine
+- Game feel / "juice" (Swink's polish types; Jonasson & Purho, *Juice it or lose it*):
+  https://en.wikipedia.org/wiki/Game_feel
+- The 12 principles of animation (squash & stretch, anticipation, slow in/out, follow-through):
+  https://en.wikipedia.org/wiki/Twelve_basic_principles_of_animation
+- Why chain reactions read as "satisfying" (symmetry, pattern, completion, material behaviour):
+  https://en.wikipedia.org/wiki/Oddly_satisfying_videos
 
-It is Vite and TypeScript with pnpm, and a workflow that publishes every push to `main`. What you build is yours
-to choose. Details for you and your agent: [AGENTS.md](AGENTS.md).
+## How it was made
+
+- Model: Qwen 4 (via OpenCode). Agent: OpenCode.
+- Built in five pushed rounds: board + factory line; physics engine + build/run modes;
+  mechanisms + juice + demo machine; help/interaction probes; preview + README.
+- Tokens for the session, as of the round-5 push: 834,089 in / 79,162 out / 86,890 reasoning /
+  20,755,827 cache-read.
+- Verification: headless Chromium probes (`window.factory` / `window.game`) covering press
+  order, both error paths, every mechanism, the build loop, resize, and the demo machine
+  end-to-end (six in-order presses, finished gnome).
+
+## Commands
 
 ```sh
 pnpm install
 pnpm dev      # http://localhost:5173/
-pnpm build
+pnpm build    # typecheck and build to dist/; must pass before a push
 ```
+
+## Publishing
+
+Push to `main`; the page lands at https://track-37.github.io/advent-of-slop-06-goldbergs-toy-factory/.
