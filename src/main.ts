@@ -1,29 +1,49 @@
-// Goldberg's Toy Factory — round 1: board, factory, cup logic, hand-delivered marble.
+// Goldberg's Toy Factory — build mode + run mode on a custom 2D physics world.
 
 import { Factory, STEPS } from './factory';
-import { drawBoard, drawHopperMarble, hopperPos, hopperRight, type Hopper } from './board';
+import { drawBoard, hopperPos, hopperRight, type Hopper } from './board';
 import { Fx } from './fx';
 import * as audio from './audio';
+import { World, makeBody, type Body, type Sensor } from './physics';
+import {
+  PART_ORDER,
+  PART_LABEL,
+  makePartBody,
+  drawPart,
+  obbHit,
+  addBasket,
+  drawBasket,
+  type PartType,
+} from './parts';
 
 const app = document.getElementById('app');
 if (app === null) throw new Error('#app missing');
 
-// --- DOM toolbar -----------------------------------------------------------
+// --- DOM --------------------------------------------------------------------
 const bar = document.createElement('div');
 bar.id = 'bar';
-bar.style.cssText =
-  'position:fixed;top:10px;left:12px;display:flex;gap:8px;align-items:center;z-index:5;';
+bar.style.cssText = 'position:fixed;top:10px;left:12px;display:flex;gap:8px;align-items:center;z-index:5;';
 const btnCss =
   'font:600 13px system-ui,sans-serif;color:#3a2a12;background:linear-gradient(#e8cf9a,#c9a24a);' +
   'border:2px solid #6e4d20;border-radius:8px;padding:6px 14px;cursor:pointer;box-shadow:0 2px 0 #6e4d20;';
+const btnMode = document.createElement('button');
+btnMode.textContent = '▶ Run';
+btnMode.style.cssText = btnCss;
 const btnReset = document.createElement('button');
 btnReset.textContent = 'Reset factory';
 btnReset.style.cssText = btnCss;
 const btnAgain = document.createElement('button');
 btnAgain.textContent = 'Make another gnome';
 btnAgain.style.cssText = btnCss + 'display:none;';
-bar.append(btnReset, btnAgain);
+bar.append(btnMode, btnReset, btnAgain);
 app.append(bar);
+
+const rail = document.createElement('div');
+rail.id = 'rail';
+rail.style.cssText =
+  'position:fixed;left:10px;top:64px;display:flex;flex-direction:column;gap:6px;z-index:5;' +
+  'background:rgba(62,42,22,0.85);border:2px solid #6e4d20;border-radius:10px;padding:8px;';
+app.append(rail);
 
 const canvas = document.createElement('canvas');
 canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;';
@@ -32,32 +52,49 @@ const rawCtx = canvas.getContext('2d');
 if (rawCtx === null) throw new Error('no 2d context');
 const ctx: CanvasRenderingContext2D = rawCtx;
 
-// --- state -----------------------------------------------------------------
+// --- state ------------------------------------------------------------------
 const factory = new Factory();
 const fx = new Fx();
+const world = new World();
 const factoryTopFrac = 2 / 3;
 
-interface Marble {
-  x: number;
-  y: number;
-  r: number;
-  phase: 'home' | 'drag' | 'toCup' | 'inCup' | 'return';
-  t: number;
-  fromX: number;
-  fromY: number;
-  cup: number;
-}
-const marble: Marble = { x: 0, y: 0, r: 10, phase: 'home', t: 0, fromX: 0, fromY: 0, cup: -1 };
-let hopper: Hopper = { x: 80, y: 80, r: 10 };
-let lastOk: { i: number; until: number } | null = null;
 let W = 0;
 let H = 0;
 let factoryTop = 0;
+let hopper: Hopper = { x: 80, y: 80, r: 10 };
+let mode: 'build' | 'run' = 'build';
+let selected: PartType | null = null;
+let ghostAngle = 0;
+let mouseX = -100;
+let mouseY = -100;
+let hoverId = -1;
+let runMarble: Body | null = null;
+
+interface Mech {
+  type: 'magnet' | 'bucket' | 'pulley';
+  x: number;
+  y: number;
+  aim: number;
+  armed: boolean;
+  held: Body | null;
+  cool: number;
+  bodies: Body[];
+  sensor: Sensor;
+  state: 'idle' | 'fill' | 'dump' | 'back' | 'wait' | 'done';
+  t: number;
+  tilt: number;
+  heldId: number;
+  released: boolean;
+  ledge: Body | null;
+}
+const mechs = new Map<number, Mech>();
+const cupSensors: Sensor[] = [];
 
 function nowSec(): number {
   return performance.now() / 1000;
 }
 
+// --- layout / resize --------------------------------------------------------
 function resize(): void {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   W = canvas.clientWidth;
@@ -67,17 +104,139 @@ function resize(): void {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   factoryTop = H * factoryTopFrac;
   hopper = hopperPos(W, factoryTop);
-  marble.r = Math.min(Math.max((H - factoryTop) * 0.05, 8), 13);
-  if (marble.phase === 'home') {
-    marble.x = hopper.x;
-    marble.y = hopper.y;
-  }
+  const L = factory.layout(W, factoryTop, H - factoryTop);
+  cupSensors.forEach((s, i) => {
+    s.x = L.xs[i] ?? s.x;
+    s.y = L.cupY - L.R * 0.5;
+    s.r = L.R * 0.8;
+  });
 }
 const ro = new ResizeObserver(resize);
 ro.observe(canvas);
-resize();
 
-// --- interaction -----------------------------------------------------------
+// --- world setup -------------------------------------------------------------
+function addCupSensors(): void {
+  const L = factory.layout(W, factoryTop, H - factoryTop);
+  for (let i = 0; i < 6; i++) {
+    const s = world.addSensor('cup' + i, L.xs[i] ?? 0, L.cupY - L.R * 0.5, L.R * 0.8);
+    cupSensors.push(s);
+  }
+}
+
+function addHopper(): void {
+  // hopper is visual only: the run marble spawns centred in the neck with zero
+  // velocity, so collision planks here only risk wedging it on the inner tips.
+}
+
+function spawnRunMarble(): void {
+  if (runMarble !== null) return;
+  runMarble = makeBody({ shape: 'circle', kind: 'run', x: hopper.x, y: hopper.y - 4, r: 8, m: 1, rest: 0.3, fric: 0.05 });
+  world.add(runMarble);
+  audio.release();
+}
+
+function removeRunMarble(): void {
+  if (runMarble === null) return;
+  runMarble.dead = true;
+  world.bodies = world.bodies.filter((b) => b !== runMarble);
+  runMarble = null;
+}
+
+// --- mechanisms ---------------------------------------------------------------
+function placeMech(type: 'magnet' | 'bucket' | 'pulley', x: number, y: number, angle: number): void {
+  if (type === 'magnet') {
+    const base = makeBody({ shape: 'box', kind: 'magnet', x, y, hw: 16, hh: 7, isStatic: true, fric: 0.4 });
+    world.add(base);
+    const sensor = world.addSensor('mag' + world.bodies.length, x, y - 14, 16);
+    mechs.set(base.id, {
+      type, x, y, aim: angle, armed: true, held: null, cool: 0, bodies: [base], sensor,
+      state: 'idle', t: 0, tilt: 0, heldId: -1, released: false, ledge: null,
+    });
+  } else if (type === 'bucket') {
+    const bodies = addBasket(world, 'bucket', x, y, 26, 20);
+    const sensor = world.addSensor('bkt' + world.bodies.length, x, y - 8, 18);
+    mechs.set(bodies[0]?.id ?? -1, {
+      type, x, y, aim: 0, armed: true, held: null, cool: 0, bodies, sensor,
+      state: 'idle', t: 0, tilt: 0, heldId: -1, released: false, ledge: null,
+    });
+  } else {
+    const wheelY = y;
+    const basket = addBasket(world, 'pulley', x, y + 46, 24, 16);
+    const ledge = makeBody({ shape: 'box', kind: 'pulley', x: x - 46, y: y - 6, hw: 14, hh: 4, isStatic: true, fric: 0.5 });
+    world.add(ledge);
+    const held = makeBody({ shape: 'circle', kind: 'marble', x: x - 46, y: y - 16, r: 9, m: 1, rest: 0.3, fric: 0.3, kinematic: true });
+    world.add(held);
+    const sensor = world.addSensor('pul' + world.bodies.length, x, y + 38, 18);
+    mechs.set(basket[0]?.id ?? -1, {
+      type, x, y: wheelY, aim: 0, armed: true, held, cool: 0, bodies: [...basket, ledge, held], sensor,
+      state: 'idle', t: 0, tilt: 0, heldId: held.id, released: false, ledge,
+    });
+  }
+}
+
+function updateMechs(dt: number): void {
+  for (const m of mechs.values()) {
+    if (m.type === 'magnet') {
+      if (m.held !== null && m.cool > 0) {
+        m.cool -= dt;
+        m.held.x = m.x;
+        m.held.y = m.y - 14;
+        m.held.vx = 0;
+        m.held.vy = 0;
+        if (m.cool <= 0) {
+          m.held.kinematic = false;
+          const sp = 540;
+          m.held.vx = Math.cos(m.aim) * sp;
+          m.held.vy = Math.sin(m.aim) * sp;
+          m.held = null;
+          audio.pop();
+          fx.burst(m.x, m.y - 14, 8, '#ffd66e', 140);
+        }
+      }
+    } else if (m.type === 'bucket') {
+      if (m.state === 'fill') {
+        m.t += dt;
+        if (m.t > 0.9) {
+          m.state = 'dump';
+          m.t = 0;
+          const b = world.bodies.find((bb) => bb.id === m.heldId);
+          if (b !== undefined && !b.dead) {
+            b.vx += 260;
+            b.vy -= 190;
+            audio.clack(0.9);
+          }
+        }
+      } else if (m.state === 'dump') {
+        m.t += dt;
+        m.tilt = Math.min(1, m.t / 0.35) * 0.9;
+        if (m.t > 0.55) {
+          m.state = 'back';
+          m.t = 0;
+        }
+      } else if (m.state === 'back') {
+        m.t += dt;
+        m.tilt = Math.max(0, 0.9 - m.t * 2.4);
+        if (m.tilt <= 0) {
+          m.state = 'idle';
+          m.heldId = -1;
+        }
+      }
+    } else {
+      if (m.state === 'idle' && m.t > 0) {
+        m.t += dt;
+        if (m.t > 0.3 && !m.released && m.held !== null) {
+          m.released = true;
+          m.held.kinematic = false;
+          m.held.vy = 20;
+          audio.clack(1.1);
+          m.state = 'done';
+        }
+      }
+    }
+  }
+}
+
+// --- press pipeline -----------------------------------------------------------
 function applyPress(i: number): void {
   const now = nowSec();
   const L = factory.layout(W, factoryTop, H - factoryTop);
@@ -85,12 +244,6 @@ function applyPress(i: number): void {
   const result = factory.press(i, now);
   if (result === 'ok') {
     audio.ding();
-    marble.phase = 'toCup';
-    marble.t = 0;
-    marble.fromX = marble.x;
-    marble.fromY = marble.y;
-    marble.cup = i;
-    lastOk = { i, until: now + 1.2 };
     fx.burst(c.x, c.y - L.R * 0.4, 10, '#ffd66e', 120);
     if (i === 5) {
       audio.whistle();
@@ -99,75 +252,312 @@ function applyPress(i: number): void {
   } else {
     audio.honk();
     fx.smoke(c.x, c.y - L.R * 0.6, 9);
-    marble.phase = 'return';
-    marble.t = 0;
-    marble.fromX = marble.x;
-    marble.fromY = marble.y;
   }
 }
 
-function tryPressCup(px: number, py: number): void {
-  const L = factory.layout(W, factoryTop, H - factoryTop);
-  for (let i = 0; i < 6; i++) {
-    const c = factory.cupPos(i, L);
-    const d = Math.hypot(px - c.x, py - (c.y - L.R * 0.3));
-    if (d < L.R * 1.7) {
-      applyPress(i);
-      return;
+function pollWorld(): void {
+  const entered = world.pollSensors();
+  for (const s of entered) {
+    if (s.id.startsWith('cup')) {
+      applyPress(Number(s.id.slice(3)));
+    } else {
+      for (const m of mechs.values()) {
+        if (m.sensor !== s) continue;
+        if (m.type === 'magnet') {
+          if (m.armed && m.held === null) {
+            const b = world.bodies.find((bb) => !bb.dead && bb.shape === 'circle' && Math.hypot(bb.x - s.x, bb.y - s.y) < s.r + 6);
+            if (b !== undefined) {
+              m.held = b;
+              m.armed = false;
+              m.cool = 0.25;
+              b.kinematic = true;
+              b.vx = 0;
+              b.vy = 0;
+              b.av = 0;
+            }
+          }
+        } else if (m.type === 'bucket') {
+          if (m.state === 'idle') {
+            const b = world.bodies.find((bb) => !bb.dead && bb.shape === 'circle' && Math.hypot(bb.x - s.x, bb.y - s.y) < s.r + 6);
+            if (b !== undefined) {
+              m.state = 'fill';
+              m.t = 0;
+              m.heldId = b.id;
+            }
+          }
+        } else {
+          if (!m.released) {
+            m.t = 0.001;
+          }
+        }
+      }
     }
   }
-  // missed: marble hops back home
-  marble.phase = 'return';
-  marble.t = 0;
-  marble.fromX = marble.x;
-  marble.fromY = marble.y;
 }
 
+// --- build interaction ---------------------------------------------------------
+function bodyAt(px: number, py: number): Body | null {
+  for (let i = world.bodies.length - 1; i >= 0; i--) {
+    const b = world.bodies[i];
+    if (b === undefined || b.dead) continue;
+    if (b.kind === 'hopper') continue;
+    if (obbHit(b, px, py, 5)) return b;
+  }
+  return null;
+}
+
+function removeBody(b: Body): void {
+  world.bodies = world.bodies.filter((x) => x !== b);
+  world.joints = world.joints.filter((j) => j.body !== b);
+  for (const [id, m] of mechs) {
+    if (m.bodies.includes(b)) {
+      world.bodies = world.bodies.filter((x) => !m.bodies.includes(x));
+      world.sensors = world.sensors.filter((s) => s !== m.sensor);
+      mechs.delete(id);
+    }
+  }
+}
+
+let dragBody: Body | null = null;
 let dragOffX = 0;
 let dragOffY = 0;
+
 canvas.addEventListener('pointerdown', (e) => {
   audio.unlock();
+  if (e.button === 2) return;
   const rect = canvas.getBoundingClientRect();
   const px = e.clientX - rect.left;
   const py = e.clientY - rect.top;
-  if (Math.hypot(px - marble.x, py - marble.y) < marble.r * 3) {
-    marble.phase = 'drag';
-    dragOffX = marble.x - px;
-    dragOffY = marble.y - py;
-    try {
-      canvas.setPointerCapture(e.pointerId);
-    } catch {
-      // inactive pointer: drag still works via move events
+  if (mode === 'build') {
+    if (selected !== null) {
+      placePart(selected, px, py, ghostAngle);
+      return;
     }
-    audio.clack(1.2);
+    const b = bodyAt(px, py);
+    if (b !== null) {
+      dragBody = b;
+      dragOffX = b.x - px;
+      dragOffY = b.y - py;
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore inactive pointer
+      }
+    }
   }
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (marble.phase !== 'drag') return;
   const rect = canvas.getBoundingClientRect();
-  marble.x = e.clientX - rect.left + dragOffX;
-  marble.y = e.clientY - rect.top + dragOffY;
+  mouseX = e.clientX - rect.left;
+  mouseY = e.clientY - rect.top;
+  if (mode === 'build') {
+    if (dragBody !== null) {
+      const nx = mouseX + dragOffX;
+      const ny = mouseY + dragOffY;
+      const dx = nx - dragBody.x;
+      const dy = ny - dragBody.y;
+      const m = mechs.get(dragBody.id);
+      if (m !== undefined) {
+        for (const mb of m.bodies) {
+          mb.x += dx;
+          mb.y += dy;
+          mb.placed.x += dx;
+          mb.placed.y += dy;
+        }
+        m.sensor.x += dx;
+        m.sensor.y += dy;
+        m.x += dx;
+        m.y += dy;
+      } else {
+        dragBody.x = nx;
+        dragBody.y = ny;
+        dragBody.placed.x = nx;
+        dragBody.placed.y = ny;
+      }
+    } else {
+      const b = bodyAt(mouseX, mouseY);
+      hoverId = b?.id ?? -1;
+    }
+  }
 });
-canvas.addEventListener('pointerup', (e) => {
-  if (marble.phase !== 'drag') return;
+canvas.addEventListener('pointerup', () => {
+  dragBody = null;
+});
+canvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (mode !== 'build') return;
   const rect = canvas.getBoundingClientRect();
-  tryPressCup(e.clientX - rect.left, e.clientY - rect.top);
+  const b = bodyAt(e.clientX - rect.left, e.clientY - rect.top);
+  if (b !== null) removeBody(b);
+});
+canvas.addEventListener(
+  'wheel',
+  (e) => {
+    if (mode !== 'build') return;
+    e.preventDefault();
+    const step = (e.deltaY > 0 ? 1 : -1) * (Math.PI / 12);
+    if (selected !== null) {
+      ghostAngle += step;
+    } else {
+      const b = bodyAt(mouseX, mouseY);
+      if (b !== null) {
+        const m = mechs.get(b.id);
+        if (m !== undefined && m.type === 'magnet') {
+          m.aim += step;
+        } else {
+          b.angle += step;
+          b.placed.angle = b.angle;
+        }
+      }
+    }
+  },
+  { passive: false },
+);
+window.addEventListener('keydown', (e) => {
+  if (mode !== 'build') return;
+  if (e.key === 'Escape') selected = null;
+  if (e.key === 'r' || e.key === 'R') ghostAngle += Math.PI / 12;
+  if ((e.key === 'Delete' || e.key === 'Backspace') && hoverId >= 0) {
+    const b = world.bodies.find((bb) => bb.id === hoverId);
+    if (b !== undefined) removeBody(b);
+  }
 });
 
-btnReset.addEventListener('click', () => {
+function placePart(t: PartType, x: number, y: number, angle: number): void {
+  if (t === 'bucket' || t === 'magnet' || t === 'pulley') {
+    placeMech(t, x, y, angle);
+    return;
+  }
+  const b = makePartBody(t, x, y, angle);
+  world.add(b);
+  if (t === 'stick') {
+    world.joints.push({ body: b, lx: 0, ly: 0, px: x, py: y, damp: 0.004 });
+  }
+}
+
+// --- mode / reset ---------------------------------------------------------------
+function setMode(m: 'build' | 'run'): void {
+  if (m === mode) return;
+  mode = m;
+  if (m === 'run') {
+    selected = null;
+    spawnRunMarble();
+    btnMode.textContent = '⏸ Build';
+  } else {
+    removeRunMarble();
+    btnMode.textContent = '▶ Run';
+  }
+  rail.style.opacity = m === 'run' ? '0.4' : '1';
+  rail.style.pointerEvents = m === 'run' ? 'none' : 'auto';
+}
+
+function resetAll(): void {
   factory.reset();
+  world.resetAll();
+  removeRunMarble();
+  for (const m of mechs.values()) {
+    m.armed = true;
+    m.held = null;
+    m.cool = 0;
+    m.state = 'idle';
+    m.t = 0;
+    m.tilt = 0;
+    m.heldId = -1;
+    m.released = false;
+  }
+  // re-park pulley held balls
+  for (const m of mechs.values()) {
+    if (m.type === 'pulley' && m.held !== null) {
+      m.held.kinematic = true;
+      m.held.x = m.ledge?.x ?? m.held.x;
+      m.held.y = (m.ledge?.y ?? 0) - 10;
+      m.held.vx = 0;
+      m.held.vy = 0;
+    }
+  }
+  for (const s of world.sensors) {
+    s.inside.clear();
+    s.fired = false;
+  }
   fx.clear();
-  lastOk = null;
-  marble.phase = 'return';
-  marble.t = 0;
-  marble.fromX = marble.x;
-  marble.fromY = marble.y;
-});
-btnAgain.addEventListener('click', () => {
-  btnReset.click();
-});
+  if (mode === 'run') spawnRunMarble();
+}
 
-// --- loop ------------------------------------------------------------------
+btnMode.addEventListener('click', () => setMode(mode === 'build' ? 'run' : 'build'));
+btnReset.addEventListener('click', resetAll);
+btnAgain.addEventListener('click', resetAll);
+
+// --- palette ---------------------------------------------------------------------
+const tiles = new Map<PartType, HTMLDivElement>();
+for (const t of PART_ORDER) {
+  const tile = document.createElement('div');
+  tile.style.cssText =
+    'width:52px;padding:4px 2px;border-radius:8px;cursor:pointer;text-align:center;' +
+    'border:2px solid transparent;color:#f7e8c9;font:600 9px system-ui,sans-serif;';
+  const ic = document.createElement('canvas');
+  ic.width = 44;
+  ic.height = 30;
+  ic.style.cssText = 'display:block;margin:0 auto;';
+  const ictx = ic.getContext('2d');
+  if (ictx !== null) {
+    drawIcon(ictx, t);
+  }
+  const label = document.createElement('div');
+  label.textContent = PART_LABEL[t];
+  tile.append(ic, label);
+  tile.title = PART_LABEL[t];
+  tile.addEventListener('click', () => {
+    selected = selected === t ? null : t;
+    for (const [k, el] of tiles) {
+      el.style.borderColor = k === selected ? '#ffd66e' : 'transparent';
+      el.style.background = k === selected ? 'rgba(255,214,110,0.15)' : 'transparent';
+    }
+  });
+  tiles.set(t, tile);
+  rail.append(tile);
+}
+
+function drawIcon(g: CanvasRenderingContext2D, t: PartType): void {
+  g.clearRect(0, 0, 44, 30);
+  const fake = makePartBody(t === 'bucket' || t === 'magnet' || t === 'pulley' ? 'plank' : t, 22, 15, 0);
+  if (t === 'bucket') {
+    g.fillStyle = '#b8b8c0';
+    g.fillRect(10, 10, 24, 4);
+    g.fillRect(10, 4, 4, 10);
+    g.fillRect(30, 4, 4, 10);
+  } else if (t === 'magnet') {
+    g.fillStyle = '#8a5a33';
+    g.fillRect(12, 16, 20, 8);
+    g.strokeStyle = '#ffd66e';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(22, 16);
+    g.lineTo(34, 4);
+    g.stroke();
+    g.fillStyle = '#a8d8ea';
+    g.beginPath();
+    g.arc(22, 12, 4, 0, Math.PI * 2);
+    g.fill();
+  } else if (t === 'pulley') {
+    g.strokeStyle = '#9a9aa4';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.arc(22, 8, 6, 0, Math.PI * 2);
+    g.stroke();
+    g.beginPath();
+    g.moveTo(16, 8);
+    g.lineTo(16, 22);
+    g.moveTo(28, 8);
+    g.lineTo(28, 18);
+    g.stroke();
+    g.fillStyle = '#b8b8c0';
+    g.fillRect(24, 18, 10, 6);
+  } else {
+    drawPart(g, fake);
+  }
+}
+
+// --- loop --------------------------------------------------------------------------
 let last = nowSec();
 function frame(): void {
   requestAnimationFrame(frame);
@@ -176,51 +566,51 @@ function frame(): void {
     const dt = Math.min(0.05, Math.max(0, now - last));
     last = now;
 
-    // marble phases
-    if (marble.phase === 'home') {
-      marble.x = hopper.x;
-      marble.y = hopper.y;
-    } else if (marble.phase === 'toCup') {
-      marble.t = Math.min(1, marble.t + dt / 0.15);
-      const c = factory.cupPos(marble.cup, factory.layout(W, factoryTop, H - factoryTop));
-      const tx = c.x;
-      const ty = c.y - L0().R * 0.55;
-      marble.x = marble.fromX + (tx - marble.fromX) * marble.t;
-      marble.y = marble.fromY + (ty - marble.fromY) * marble.t;
-      if (marble.t >= 1) marble.phase = 'inCup';
-    } else if (marble.phase === 'inCup') {
-      if (lastOk !== null && now >= lastOk.until) {
-        marble.phase = 'return';
-        marble.t = 0;
-        marble.fromX = marble.x;
-        marble.fromY = marble.y;
-        lastOk = null;
-      }
-    } else if (marble.phase === 'return') {
-      marble.t = Math.min(1, marble.t + dt / 0.45);
-      const e = 1 - (1 - marble.t) * (1 - marble.t);
-      marble.x = marble.fromX + (hopper.x - marble.fromX) * e;
-      marble.y = marble.fromY + (hopper.y - marble.fromY) * e - Math.sin(marble.t * Math.PI) * 40;
-      if (marble.t >= 1) {
-        marble.phase = 'home';
-        lastOk = null;
-      }
+    if (mode === 'run') {
+      world.advance(dt);
+      pollWorld();
+      updateMechs(dt);
     }
 
-    fx.update(dt);
-    factory.tick(now, dt, factory.layout(W, factoryTop, H - factoryTop));
     btnAgain.style.display = factory.step >= 6 ? '' : 'none';
 
-    // draw
     ctx.clearRect(0, 0, W, H);
     drawBoard(ctx, W, H, factoryTop, now);
-    if (marble.phase !== 'inCup') {
-      drawHopperMarble(ctx, hopper, marble.x, marble.y, marble.r);
-      hopperRight(ctx, hopper);
+    drawHopperFront(ctx);
+    // parts + dynamics
+    for (const b of world.bodies) {
+      if (b.dead) continue;
+      if (b.kind === 'hopper') continue;
+      const m = mechs.get(b.id);
+      if (m !== undefined && m.type === 'bucket') continue; // drawn with basket
+      if (m !== undefined && m.type === 'pulley') continue;
+      if (m !== undefined && m.type === 'magnet') continue;
+      drawPart(ctx, b);
     }
-    const inCup = marble.phase === 'inCup' ? marble.cup : null;
-    factory.draw(ctx, W, factoryTop, H - factoryTop, now, inCup);
+    // mechanisms
+    for (const m of mechs.values()) {
+      if (m.type === 'bucket') {
+        drawBasket(ctx, m.bodies, m.tilt);
+      } else if (m.type === 'pulley') {
+        drawPulley(ctx, m, now);
+      } else {
+        drawMagnet(ctx, m);
+      }
+    }
+    factory.draw(ctx, W, factoryTop, H - factoryTop, now, null);
     fx.draw(ctx);
+    if (mode === 'build' && selected !== null) {
+      ctx.save();
+      ctx.globalAlpha = 0.5;
+      if (selected === 'bucket' || selected === 'magnet' || selected === 'pulley') {
+        ctx.strokeStyle = '#ffd66e';
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(mouseX - 26, mouseY - 20, 52, 40);
+      } else {
+        drawPart(ctx, makePartBody(selected, mouseX, mouseY, ghostAngle), true);
+      }
+      ctx.restore();
+    }
   } catch (err) {
     (window as unknown as { lastFrameError?: string }).lastFrameError =
       err instanceof Error ? (err.stack ?? err.message) : String(err);
@@ -228,17 +618,66 @@ function frame(): void {
   }
 }
 
-function L0() {
-  return factory.layout(W, factoryTop, H - factoryTop);
+function drawHopperFront(ctx: CanvasRenderingContext2D): void {
+  hopperRight(ctx, hopper);
+}
+
+function drawMagnet(ctx: CanvasRenderingContext2D, m: Mech): void {
+  const base = m.bodies[0];
+  if (base === undefined) return;
+  drawPart(ctx, base);
+  // aim arrow
+  ctx.strokeStyle = m.armed ? '#ffd66e' : 'rgba(255,214,110,0.3)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(m.x, m.y - 14);
+  ctx.lineTo(m.x + Math.cos(m.aim) * 26, m.y - 14 + Math.sin(m.aim) * 26);
+  ctx.stroke();
+  if (m.armed && m.held === null) {
+    const g = ctx.createRadialGradient(m.x - 3, m.y - 17, 2, m.x, m.y - 14, 10);
+    g.addColorStop(0, '#fff');
+    g.addColorStop(1, '#4a90b8');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(m.x, m.y - 14, 7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawPulley(ctx: CanvasRenderingContext2D, m: Mech, now: number): void {
+  void now;
+  const [basketFloor] = m.bodies;
+  const ledge = m.ledge;
+  // wheel + rope
+  ctx.strokeStyle = '#9a9aa4';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(m.x, m.y, 9, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(m.x - 9, m.y);
+  ctx.lineTo(ledge?.x ?? m.x - 46, (ledge?.y ?? m.y) - 2);
+  ctx.moveTo(m.x + 9, m.y);
+  ctx.lineTo(basketFloor?.x ?? m.x, (basketFloor?.y ?? m.y) - 14);
+  ctx.stroke();
+  if (ledge !== null) drawPart(ctx, ledge);
+  drawBasket(ctx, m.bodies.slice(0, 3), 0);
+  for (const b of m.bodies) {
+    if (b.kind === 'marble') drawPart(ctx, b);
+  }
 }
 
 requestAnimationFrame(frame);
+resize();
+addCupSensors();
+addHopper();
 
-// --- debug handle for headless tests ---------------------------------------
+// --- debug handle -------------------------------------------------------------------
 (window as unknown as { factory: unknown }).factory = {
   press: (i: number) => factory.press(i, nowSec()),
   pressCup: (i: number) => applyPress(i),
-  reset: () => factory.reset(),
+  reset: resetAll,
   state: () => ({
     step: factory.step,
     busy: nowSec() < factory.busyUntil,
@@ -249,7 +688,15 @@ requestAnimationFrame(frame);
     const L = factory.layout(W, factoryTop, H - factoryTop);
     return L.xs.map((x, i) => ({ i, x, y: factory.cupPos(i, L).y }));
   },
-  marble: () => ({ x: marble.x, y: marble.y, phase: marble.phase }),
-  particles: () => ({ count: fx.count(), sample: fx.sample() }),
   size: () => ({ W, H, factoryTop }),
+};
+(window as unknown as { game: unknown }).game = {
+  mode: () => mode,
+  setMode,
+  place: (t: PartType, x: number, y: number, angle = 0) => placePart(t, x, y, angle),
+  bodies: () => world.bodies.filter((b) => !b.dead).map((b) => ({ id: b.id, kind: b.kind, x: b.x, y: b.y, vx: b.vx, vy: b.vy })),
+  mechs: () => [...mechs.values()].map((m) => ({ type: m.type, x: m.x, y: m.y, state: m.state, armed: m.armed })),
+  select: (t: PartType | null) => {
+    selected = t;
+  },
 };

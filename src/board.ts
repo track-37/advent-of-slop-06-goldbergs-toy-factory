@@ -140,8 +140,8 @@ export function drawBoard(ctx: CanvasRenderingContext2D, W: number, H: number, f
   // left plank
   ctx.beginPath();
   ctx.moveTo(hp.x - hp.r * 2.6, hp.y - hp.r * 2.2);
-  ctx.lineTo(hp.x - hp.r * 0.8, hp.y + hp.r * 0.4);
-  ctx.lineTo(hp.x - hp.r * 0.8, hp.y + hp.r * 1.1);
+  ctx.lineTo(hp.x - hp.r * 1.0, hp.y + hp.r * 0.4);
+  ctx.lineTo(hp.x - hp.r * 1.0, hp.y + hp.r * 1.1);
   ctx.lineTo(hp.x - hp.r * 3.0, hp.y - hp.r * 1.6);
   ctx.closePath();
   ctx.fill();
@@ -162,8 +162,8 @@ export function hopperRight(ctx: CanvasRenderingContext2D, hp: Hopper): void {
   ctx.fillStyle = fg;
   ctx.beginPath();
   ctx.moveTo(hp.x + hp.r * 2.6, hp.y - hp.r * 2.2);
-  ctx.lineTo(hp.x + hp.r * 0.8, hp.y + hp.r * 0.4);
-  ctx.lineTo(hp.x + hp.r * 0.8, hp.y + hp.r * 1.1);
+  ctx.lineTo(hp.x + hp.r * 1.0, hp.y + hp.r * 0.4);
+  ctx.lineTo(hp.x + hp.r * 1.0, hp.y + hp.r * 1.1);
   ctx.lineTo(hp.x + hp.r * 3.0, hp.y - hp.r * 1.6);
   ctx.closePath();
   ctx.fill();
