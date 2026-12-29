@@ -115,7 +115,9 @@ export class Factory {
     const xs: number[] = [];
     for (let i = 0; i < 6; i++) xs.push(pad + (span * (i + 0.5)) / 6);
     const R = Math.min(Math.max(fh * 0.14, 16), 46);
-    return { xs, benchY: factoryTop + fh * 0.52, cupY: factoryTop + fh * 0.85, R, pad };
+    // cups hang at the machine's base line on the board, so a trough rolling
+    // along the board clicks them as it passes; the bench below stays clear
+    return { xs, benchY: factoryTop + fh * 0.52, cupY: factoryTop - 52, R, pad };
   }
 
   cupPos(i: number, L: FactoryLayout): { x: number; y: number } {

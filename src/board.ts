@@ -92,8 +92,17 @@ export interface Hopper {
   r: number;
 }
 
+/** Hopper x sits above the first bucket station of the demo machine
+ *  (cup 0 + 70px), so the run marble drops straight in and no ramp is
+ *  needed anywhere on the board. */
+export function hopperX(W: number): number {
+  const pad = Math.max(46, W * 0.075);
+  const span = W - pad * 2;
+  return pad + span / 12 - 40;
+}
+
 export function hopperPos(W: number, factoryTop: number): Hopper {
-  return { x: Math.max(120, W * 0.1), y: factoryTop * 0.34, r: 10 };
+  return { x: hopperX(W), y: factoryTop * 0.34, r: 10 };
 }
 
 export function drawBoard(ctx: CanvasRenderingContext2D, W: number, H: number, factoryTop: number, now: number): void {

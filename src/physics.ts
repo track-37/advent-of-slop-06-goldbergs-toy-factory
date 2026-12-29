@@ -52,15 +52,16 @@ export interface Sensor {
   r: number;
   inside: Set<number>;
   fired: boolean;
+  coolUntil: number;
 }
 
 let nextId = 1;
 
 export function makeBody(opts: Partial<Body> & { shape: Shape; kind: string }): Body {
   const m = opts.m ?? 1;
-  const invM = opts.isStatic ? 0 : 1 / m;
+  const invM = opts.isStatic || opts.kinematic ? 0 : 1 / m;
   let invI = 0;
-  if (!opts.isStatic) {
+  if (!opts.isStatic && !opts.kinematic) {
     const I =
       opts.shape === 'circle'
         ? (m * (opts.r ?? 10) * (opts.r ?? 10)) / 2
@@ -90,6 +91,22 @@ export function makeBody(opts: Partial<Body> & { shape: Shape; kind: string }): 
     placed: { x: opts.x ?? 0, y: opts.y ?? 0, angle: opts.angle ?? 0 },
     dead: false,
   };
+}
+
+/** Kinematic bodies ignore gravity but must also ignore impulses: flip both. */
+export function setKinematic(b: Body, on: boolean): void {
+  b.kinematic = on;
+  if (on) {
+    b.invM = 0;
+    b.invI = 0;
+  } else {
+    b.invM = 1 / b.m;
+    const I =
+      b.shape === 'circle'
+        ? (b.m * b.r * b.r) / 2
+        : (b.m * ((2 * b.hw) ** 2 + (2 * b.hh) ** 2)) / 12;
+    b.invI = 1 / I;
+  }
 }
 
 function rot(x: number, y: number, a: number): [number, number] {
@@ -233,7 +250,7 @@ export class World {
   }
 
   addSensor(id: string, x: number, y: number, r: number): Sensor {
-    const s: Sensor = { id, x, y, r, inside: new Set(), fired: false };
+    const s: Sensor = { id, x, y, r, inside: new Set(), fired: false, coolUntil: 0 };
     this.sensors.push(s);
     return s;
   }
@@ -394,8 +411,9 @@ export class World {
     b.av *= 1 - j.damp;
   }
 
-  /** Newly entered sensors (one fire per entry). */
-  pollSensors(): Sensor[] {
+  /** Newly entered sensors (one fire per entry, plus a per-sensor cooldown so
+   *  a bouncing marble cannot double-press the same cup). */
+  pollSensors(now: number): Sensor[] {
     const entered: Sensor[] = [];
     for (const s of this.sensors) {
       let any = false;
@@ -411,8 +429,9 @@ export class World {
         const b = this.bodies.find((bb) => bb.id === id);
         if (b === undefined || b.dead || Math.hypot(b.x - s.x, b.y - s.y) >= s.r) s.inside.delete(id);
       }
-      if (any && !s.fired) {
+      if (any && !s.fired && now >= s.coolUntil) {
         s.fired = true;
+        s.coolUntil = now + 2.5;
         entered.push(s);
       }
       if (!any) s.fired = false;
