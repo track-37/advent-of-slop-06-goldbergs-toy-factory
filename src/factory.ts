@@ -361,7 +361,9 @@ export class Factory {
     const hatP = prog[3] ?? 0;
     if (hatP > 0) {
       const yOff = -(1 - easeOutCubic(hatP)) * R * 2.4;
-      const baseY = cy - R * 0.52 + yOff;
+      // base sits ON the circumference (top of the head), not sunk inside the
+      // ball: the rim ellipse's lower sliver then reads as the hat seated on it
+      const baseY = cy - R * 0.95 + yOff;
       const apexY = baseY - R * 1.35;
       const hw = R * 0.62;
       ctx.save();
