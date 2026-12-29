@@ -93,13 +93,14 @@ export interface Hopper {
 }
 
 export function hopperPos(W: number, factoryTop: number): Hopper {
-  return { x: Math.max(70, W * 0.1), y: factoryTop * 0.34, r: 10 };
+  return { x: Math.max(120, W * 0.1), y: factoryTop * 0.34, r: 10 };
 }
 
 export function drawBoard(ctx: CanvasRenderingContext2D, W: number, H: number, factoryTop: number, now: number): void {
   ctx.drawImage(panel(W, Math.max(1, Math.floor(factoryTop))), 0, 0);
-  // brass title plate
-  const pw = Math.min(420, W * 0.5);
+  // brass title plate (skipped on narrow windows, where the toolbar owns the top)
+  if (W >= 860) {
+    const pw = Math.min(420, W * 0.5);
   const ph = 46;
   const px = W / 2 - pw / 2;
   const py = 14;
@@ -121,6 +122,7 @@ export function drawBoard(ctx: CanvasRenderingContext2D, W: number, H: number, f
   ctx.fillText("GOLDBERG'S TOY FACTORY", W / 2, py + ph * 0.36);
   ctx.font = '600 10px Georgia, serif';
   ctx.fillText('Nº 6 · GNOME ASSEMBLY LINE · SELF-OPERATING SINCE 1931', W / 2, py + ph * 0.74);
+  }
 
   // hopper: strings + left plank (marble is drawn between the planks by main)
   const hp = hopperPos(W, factoryTop);

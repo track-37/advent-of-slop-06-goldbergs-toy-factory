@@ -543,10 +543,13 @@ function loadDemo(): void {
   const mouthY = L.cupY - L.R * 0.5;
   gameClear();
   const hops: Array<[number, number, number, number]> = [];
-  hops.push([hopper.x, 486, xs[0] ?? 0, mouthY]);
+  // magnet A must sit above the cup mouths on every window height, or hop 0
+  // becomes an upward shot that slams into the next magnet's base
+  const magAy = Math.min(500, mouthY - 140);
+  hops.push([hopper.x, magAy - 14, xs[0] ?? 0, mouthY]);
   for (let i = 0; i < 5; i++) hops.push([xs[i] ?? 0, mouthY, xs[i + 1] ?? 0, mouthY]);
   const first = solveLaunch(hops[0]![0], hops[0]![1], hops[0]![2], hops[0]![3], 0.6);
-  placeMech('magnet', hopper.x, 500, first.angle);
+  placeMech('magnet', hopper.x, magAy, first.angle);
   const mA = [...mechs.values()].find((m) => m.type === 'magnet');
   if (mA !== undefined) mA.speed = first.speed;
   for (let i = 0; i < 5; i++) {
@@ -674,7 +677,7 @@ function frame(): void {
   requestAnimationFrame(frame);
   try {
     const now = nowSec();
-    const dt = Math.min(0.05, Math.max(0, now - last));
+    const dt = Math.min(0.1, Math.max(0, now - last));
     last = now;
 
     if (mode === 'run') {
@@ -704,7 +707,9 @@ function frame(): void {
       if (m !== undefined && m.type === 'magnet') continue;
       drawPart(ctx, b);
     }
-    // mechanisms
+    factory.draw(ctx, W, factoryTop, H - factoryTop, now, null);
+    // mechanisms draw after the factory: mouth magnets and held marbles live in
+    // the factory zone and must not be hidden behind the bench
     for (const m of mechs.values()) {
       if (m.type === 'bucket') {
         drawBasket(ctx, m.bodies, m.tilt);
@@ -732,7 +737,6 @@ function frame(): void {
       }
       ctx.restore();
     }
-    factory.draw(ctx, W, factoryTop, H - factoryTop, now, null);
     fx.draw(ctx);
     if (mode === 'build' && selected !== null) {
       ctx.save();
