@@ -367,13 +367,6 @@ export class Factory {
       const apexY = baseY - R * 1.35;
       const hw = R * 0.62;
       ctx.save();
-      // rim FIRST, behind the cone: only its lower sliver shows below the base
-      // line, reading as the hat's edge wrapping the head. An ellipse painted
-      // over the cone body reads as an open cavity — inside-out hat.
-      ctx.fillStyle = '#5e1a12';
-      ctx.beginPath();
-      ctx.ellipse(x, baseY, hw, R * 0.16, 0, 0, Math.PI * 2);
-      ctx.fill();
       const hg = ctx.createLinearGradient(x - hw, 0, x + hw, 0);
       hg.addColorStop(0, '#8e2b20');
       hg.addColorStop(0.45, '#c0453a');
@@ -384,6 +377,12 @@ export class Factory {
       ctx.quadraticCurveTo(x - hw * 0.4, baseY - R * 0.9, x, apexY);
       ctx.quadraticCurveTo(x + hw * 0.4, baseY - R * 0.9, x + hw, baseY);
       ctx.closePath();
+      ctx.fill();
+      // white fur rim around the hat's bottom, matching the pom-pom on top;
+      // a dark rim here read as an open cavity and broke the perspective
+      ctx.fillStyle = '#f5f0e6';
+      ctx.beginPath();
+      ctx.ellipse(x, baseY, hw * 1.05, R * 0.15, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#f5f0e6';
       ctx.beginPath();
